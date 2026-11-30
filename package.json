@@ -69,17 +69,17 @@
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
-    "@modelcontextprotocol/inspector": "0.21.2",
+    "@modelcontextprotocol/inspector": "2.16.0",
     "@types/express": "^5.0.6",
-    "@types/node": "25.9.12",
-    "@vitest/coverage-v8": "4.1.12",
+    "@types/node": "26.6.11",
+    "@vitest/coverage-v8": "5.1.2",
     "eslint": "10.15.0",
     "eslint-config-prettier": "10.1.8",
     "prettier": "3.10.1",
     "tsup": "9.0.0",
     "tsx": "4.23.15",
-    "typescript": "5.9.3",
+    "typescript": "7.0.2",
     "typescript-eslint": "8.74.0",
-    "vitest": "4.1.12"
+    "vitest": "5.1.2"
   }
 }
