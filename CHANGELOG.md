@@ -46,6 +46,7 @@ An HTTP sign-in no longer writes the local token file. A stdio session on the sa
 - Void elements such as `<br/>` were written as `<br//>`.
 - `ONENOTE_GRAPH_BASE_URL` was documented but ignored.
 - HTTP mode answered an invalid bearer token or grant with status 500.
+- HTTP mode reported a successful start when its port was already taken.
 - Long lists and deep hierarchies could be returned incomplete without saying so.
 
 ### Security

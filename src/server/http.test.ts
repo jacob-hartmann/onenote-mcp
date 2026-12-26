@@ -408,3 +408,13 @@ describe("hardening", () => {
     }
   });
 });
+
+it("fails to start when the port is taken", async () => {
+  const { port } = server.address() as AddressInfo;
+  await expect(
+    startHttpServer(
+      (http) => createServer({ toolsets: loadToolsetOptions({}), http }),
+      { ...config, port }
+    )
+  ).rejects.toThrow("EADDRINUSE");
+});

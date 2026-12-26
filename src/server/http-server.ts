@@ -277,10 +277,11 @@ export async function startHttpServer(
   const { app, close } = createHttpApp(getServer, config);
 
   const server = await new Promise<Server>((resolve, reject) => {
-    const listening = app.listen(port, host, () => {
-      resolve(listening);
+    // Express 5 passes listen errors, such as a taken port, to this callback.
+    const listening = app.listen(port, host, (error) => {
+      if (error) reject(error);
+      else resolve(listening);
     });
-    listening.on("error", reject);
   });
 
   console.error(`[onenote-mcp] HTTP server listening on ${host}:${port}`);
