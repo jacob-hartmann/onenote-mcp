@@ -1,744 +1,191 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import {
-  OneNoteClient,
-  createClientFromAuth,
-  createClientFromEnv,
-} from "./client.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { OneNoteClient, retryAfterMs } from "./client.js";
+import { getAll } from "./graph.js";
+import { fakeGraph, GRAPH, jsonReply } from "../test/harness.js";
 
-describe("OneNoteClient", () => {
-  const mockFetch = vi.fn();
+const sleep = vi.fn(() => Promise.resolve());
+const client = new OneNoteClient({ token: "secret", sleep });
 
-  beforeEach(() => {
-    vi.clearAllMocks();
-    delete process.env["ONENOTE_ACCESS_TOKEN"];
-    vi.stubGlobal("fetch", mockFetch);
-  });
-
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
-  it("returns success for valid JSON response", async () => {
-    const client = new OneNoteClient({ token: "token" });
-
-    mockFetch.mockResolvedValue({
-      ok: true,
-      status: 200,
-      text: vi.fn().mockResolvedValue(JSON.stringify({ id: "123" })),
-    });
-
-    const result = await client.request<{ id: string }>({ path: "/me" });
-
-    expect(result.success).toBe(true);
-    if (result.success) {
-      expect(result.data.id).toBe("123");
-    }
-  });
-
-  it("maps unauthorized errors", async () => {
-    const client = new OneNoteClient({ token: "token" });
-
-    mockFetch.mockResolvedValue({
-      ok: false,
-      status: 401,
-      json: vi.fn().mockResolvedValue({
-        error: { message: "invalid token" },
-      }),
-    });
-
-    const result = await client.request<{ id: string }>({ path: "/me" });
-
-    expect(result.success).toBe(false);
-    if (!result.success) {
-      expect(result.error.code).toBe("UNAUTHORIZED");
-    }
-  });
-
-  it("maps non-JSON success bodies to UNKNOWN errors", async () => {
-    const client = new OneNoteClient({ token: "token" });
-
-    mockFetch.mockResolvedValue({
-      ok: true,
-      status: 200,
-      text: vi.fn().mockResolvedValue("not-json"),
-    });
-
-    const result = await client.request<{ id: string }>({ path: "/me" });
-
-    expect(result.success).toBe(false);
-    if (!result.success) {
-      expect(result.error.code).toBe("UNKNOWN");
-      expect(result.error.statusCode).toBe(200);
-    }
-  });
-
-  it("returns success for empty response bodies", async () => {
-    const client = new OneNoteClient({ token: "token" });
-
-    mockFetch.mockResolvedValue({
-      ok: true,
-      status: 204,
-      text: vi.fn().mockResolvedValue(""),
-    });
-
-    const result = await client.request<undefined>({ path: "/me" });
-
-    expect(result.success).toBe(true);
-    if (result.success) {
-      expect(result.data).toBeUndefined();
-    }
-  });
-
-  it.each([
-    { status: 403, expectedCode: "FORBIDDEN", retryable: false },
-    { status: 404, expectedCode: "NOT_FOUND", retryable: false },
-    { status: 429, expectedCode: "RATE_LIMITED", retryable: true },
-    { status: 503, expectedCode: "SERVER_ERROR", retryable: true },
-    { status: 400, expectedCode: "UNKNOWN", retryable: false },
-  ])(
-    "maps HTTP $status to $expectedCode",
-    async ({ status, expectedCode, retryable }) => {
-      const client = new OneNoteClient({ token: "token" });
-
-      mockFetch.mockResolvedValue({
-        ok: false,
-        status,
-        json: vi.fn().mockResolvedValue({
-          error: { message: "detail message" },
-        }),
-      });
-
-      const result = await client.request<{ id: string }>({ path: "/me" });
-
-      expect(result.success).toBe(false);
-      if (!result.success) {
-        expect(result.error.code).toBe(expectedCode);
-        expect(result.error.retryable).toBe(retryable);
-      }
-    }
-  );
-
-  it("handles non-JSON error response payloads", async () => {
-    const client = new OneNoteClient({ token: "token" });
-
-    mockFetch.mockResolvedValue({
-      ok: false,
-      status: 418,
-      json: vi.fn().mockRejectedValue(new Error("bad json")),
-    });
-
-    const result = await client.request<{ id: string }>({ path: "/me" });
-
-    expect(result.success).toBe(false);
-    if (!result.success) {
-      expect(result.error.code).toBe("UNKNOWN");
-      expect(result.error.message).toContain("Unexpected error (418)");
-    }
-  });
-
-  it("maps generic network errors", async () => {
-    const client = new OneNoteClient({ token: "token" });
-
-    mockFetch.mockRejectedValue(new Error("socket hang up"));
-
-    const result = await client.request<{ id: string }>({ path: "/me" });
-
-    expect(result.success).toBe(false);
-    if (!result.success) {
-      expect(result.error.code).toBe("NETWORK_ERROR");
-    }
-  });
-
-  it("maps non-Error thrown values", async () => {
-    const client = new OneNoteClient({ token: "token" });
-
-    mockFetch.mockRejectedValue("boom");
-
-    const result = await client.request<{ id: string }>({ path: "/me" });
-
-    expect(result.success).toBe(false);
-    if (!result.success) {
-      expect(result.error.code).toBe("UNKNOWN");
-    }
-  });
-
-  it("sends method, params, and JSON body", async () => {
-    const client = new OneNoteClient({
-      token: "token",
-      baseUrl: "https://graph.test/v1.0/",
-    });
-
-    mockFetch.mockResolvedValue({
-      ok: true,
-      status: 200,
-      text: vi.fn().mockResolvedValue(JSON.stringify({ ok: true })),
-    });
-
-    await client.request<{ ok: boolean }>({
-      path: "/me/onenote/pages",
-      method: "POST",
-      params: { select: "id" },
-      body: { title: "Test" },
-    });
-
-    const [url, init] = vi.mocked(mockFetch).mock.calls[0] as [
-      string,
-      RequestInit,
-    ];
-    expect(url).toContain("https://graph.test/v1.0/me/onenote/pages");
-    expect(url).toContain("select=id");
-    expect(init.method).toBe("POST");
-    expect(init.body).toBe(JSON.stringify({ title: "Test" }));
-    expect(init.headers).toMatchObject({
-      Authorization: "Bearer token",
-      Accept: "application/json",
-      "Content-Type": "application/json",
-    });
-  });
-
-  it("maps timeout errors", async () => {
-    const client = new OneNoteClient({ token: "token", timeoutMs: 1 });
-
-    const timeoutError = Object.assign(new Error("timed out"), {
-      name: "AbortError",
-    });
-    mockFetch.mockRejectedValue(timeoutError);
-
-    const result = await client.request<{ id: string }>({ path: "/me" });
-
-    expect(result.success).toBe(false);
-    if (!result.success) {
-      expect(result.error.code).toBe("TIMEOUT");
-    }
-  });
-
-  it("aborts requests when timeout elapses", async () => {
-    vi.useFakeTimers();
-    const client = new OneNoteClient({ token: "token", timeoutMs: 5 });
-
-    mockFetch.mockImplementation((_url: string, init?: RequestInit) => {
-      return new Promise((_resolve, reject) => {
-        const signal = init?.signal;
-        if (!signal) {
-          reject(new Error("missing signal"));
-          return;
-        }
-        signal.addEventListener("abort", () => {
-          const error = Object.assign(new Error("aborted"), {
-            name: "AbortError",
-          });
-          reject(error);
-        });
-      });
-    });
-
-    const promise = client.request<{ id: string }>({ path: "/me" });
-    await vi.advanceTimersByTimeAsync(10);
-    const result = await promise;
-
-    expect(result.success).toBe(false);
-    if (!result.success) {
-      expect(result.error.code).toBe("TIMEOUT");
-    }
-
-    vi.useRealTimers();
-  });
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  sleep.mockClear();
 });
 
-describe("OneNoteClient.requestRaw", () => {
-  const mockFetch = vi.fn();
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.stubGlobal("fetch", mockFetch);
+/** Answer each request with the next queued response. */
+function queue(...replies: (Response | Error)[]): ReturnType<typeof fakeGraph> {
+  return fakeGraph(() => {
+    const next = replies.shift();
+    if (next instanceof Error) throw next;
+    return next!;
   });
+}
 
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
+const status = (code: number, headers?: Record<string, string>): Response =>
+  new Response(null, { status: code, ...(headers && { headers }) });
 
-  it("returns raw text on success", async () => {
-    const client = new OneNoteClient({ token: "token" });
-
-    mockFetch.mockResolvedValue({
-      ok: true,
-      status: 200,
-      text: vi
-        .fn()
-        .mockResolvedValue("<html><body><p>Content</p></body></html>"),
-    });
-
-    const result = await client.requestRaw({
-      path: "/me/onenote/pages/p1/content",
-    });
-
-    expect(result.success).toBe(true);
-    if (result.success) {
-      expect(result.data).toBe("<html><body><p>Content</p></body></html>");
-    }
-  });
-
-  it("sets Accept header to text/html by default", async () => {
-    const client = new OneNoteClient({ token: "token" });
-
-    mockFetch.mockResolvedValue({
-      ok: true,
-      status: 200,
-      text: vi.fn().mockResolvedValue(""),
-    });
-
-    await client.requestRaw({ path: "/me/onenote/pages/p1/content" });
-
-    const [, init] = vi.mocked(mockFetch).mock.calls[0] as [
-      string,
-      RequestInit,
-    ];
-    expect(init.headers).toMatchObject({
-      Accept: "text/html",
-    });
-  });
-
-  it("allows overriding the Accept header", async () => {
-    const client = new OneNoteClient({ token: "token" });
-
-    mockFetch.mockResolvedValue({
-      ok: true,
-      status: 200,
-      text: vi.fn().mockResolvedValue(""),
-    });
-
-    await client.requestRaw({
-      path: "/me/onenote/pages/p1/content",
-      accept: "application/xml",
-    });
-
-    const [, init] = vi.mocked(mockFetch).mock.calls[0] as [
-      string,
-      RequestInit,
-    ];
-    expect(init.headers).toMatchObject({
-      Accept: "application/xml",
-    });
-  });
-
-  it("handles HTTP errors", async () => {
-    const client = new OneNoteClient({ token: "token" });
-
-    mockFetch.mockResolvedValue({
-      ok: false,
-      status: 404,
-      json: vi.fn().mockResolvedValue({
-        error: { message: "Page not found" },
-      }),
-    });
-
-    const result = await client.requestRaw({
-      path: "/me/onenote/pages/bad/content",
-    });
-
-    expect(result.success).toBe(false);
-    if (!result.success) {
-      expect(result.error.code).toBe("NOT_FOUND");
-    }
-  });
-
-  it("handles network errors", async () => {
-    const client = new OneNoteClient({ token: "token" });
-
-    mockFetch.mockRejectedValue(new Error("connection refused"));
-
-    const result = await client.requestRaw({
-      path: "/me/onenote/pages/p1/content",
-    });
-
-    expect(result.success).toBe(false);
-    if (!result.success) {
-      expect(result.error.code).toBe("NETWORK_ERROR");
-    }
-  });
-});
-
-describe("OneNoteClient.requestHtmlBody", () => {
-  const mockFetch = vi.fn();
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.stubGlobal("fetch", mockFetch);
-  });
-
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
-  it("sends raw HTML body with correct Content-Type", async () => {
-    const client = new OneNoteClient({ token: "token" });
-
-    mockFetch.mockResolvedValue({
-      ok: true,
-      status: 201,
-      text: vi.fn().mockResolvedValue(JSON.stringify({ id: "new-page" })),
-    });
-
-    const htmlBody =
-      "<!DOCTYPE html><html><head><title>Test</title></head><body><p>Hello</p></body></html>";
-    await client.requestHtmlBody<{ id: string }>({
-      path: "/me/onenote/sections/sec1/pages",
-      body: htmlBody,
-    });
-
-    const [, init] = vi.mocked(mockFetch).mock.calls[0] as [
-      string,
-      RequestInit,
-    ];
-    expect(init.method).toBe("POST");
-    expect(init.body).toBe(htmlBody);
-    expect(init.headers).toMatchObject({
-      "Content-Type": "application/xhtml+xml",
-      Accept: "application/json",
-    });
-  });
-
-  it("returns parsed JSON response", async () => {
-    const client = new OneNoteClient({ token: "token" });
-
-    mockFetch.mockResolvedValue({
-      ok: true,
-      status: 201,
-      text: vi
-        .fn()
-        .mockResolvedValue(
-          JSON.stringify({ id: "page-123", title: "New Page" })
-        ),
-    });
-
-    const result = await client.requestHtmlBody<{ id: string; title: string }>({
-      path: "/me/onenote/sections/sec1/pages",
-      body: "<html></html>",
-    });
-
-    expect(result.success).toBe(true);
-    if (result.success) {
-      expect(result.data.id).toBe("page-123");
-      expect(result.data.title).toBe("New Page");
-    }
-  });
-
-  it("handles empty (204) responses", async () => {
-    const client = new OneNoteClient({ token: "token" });
-
-    mockFetch.mockResolvedValue({
-      ok: true,
-      status: 204,
-      text: vi.fn().mockResolvedValue(""),
-    });
-
-    const result = await client.requestHtmlBody<undefined>({
-      path: "/me/onenote/sections/sec1/pages",
-      body: "<html></html>",
-    });
-
-    expect(result.success).toBe(true);
-    if (result.success) {
-      expect(result.data).toBeUndefined();
-    }
-  });
-
-  it("handles JSON parse errors", async () => {
-    const client = new OneNoteClient({ token: "token" });
-
-    mockFetch.mockResolvedValue({
-      ok: true,
-      status: 200,
-      text: vi.fn().mockResolvedValue("not-valid-json"),
-    });
-
-    const result = await client.requestHtmlBody<{ id: string }>({
-      path: "/me/onenote/sections/sec1/pages",
-      body: "<html></html>",
-    });
-
-    expect(result.success).toBe(false);
-    if (!result.success) {
-      expect(result.error.code).toBe("UNKNOWN");
-      expect(result.error.message).toContain("non-JSON response");
-    }
-  });
-
-  it("handles HTTP errors", async () => {
-    const client = new OneNoteClient({ token: "token" });
-
-    mockFetch.mockResolvedValue({
-      ok: false,
-      status: 403,
-      json: vi.fn().mockResolvedValue({
-        error: { message: "Access denied" },
-      }),
-    });
-
-    const result = await client.requestHtmlBody<{ id: string }>({
-      path: "/me/onenote/sections/sec1/pages",
-      body: "<html></html>",
-    });
-
-    expect(result.success).toBe(false);
-    if (!result.success) {
-      expect(result.error.code).toBe("FORBIDDEN");
-    }
-  });
-
-  it("allows overriding the content type", async () => {
-    const client = new OneNoteClient({ token: "token" });
-
-    mockFetch.mockResolvedValue({
-      ok: true,
-      status: 200,
-      text: vi.fn().mockResolvedValue(JSON.stringify({ ok: true })),
-    });
-
-    await client.requestHtmlBody<{ ok: boolean }>({
-      path: "/me/onenote/sections/sec1/pages",
-      body: "<html></html>",
-      contentType: "text/html",
-    });
-
-    const [, init] = vi.mocked(mockFetch).mock.calls[0] as [
-      string,
-      RequestInit,
-    ];
-    expect(init.headers).toMatchObject({
-      "Content-Type": "text/html",
-    });
-  });
-});
-
-describe("OneNoteClient.requestEmpty", () => {
-  const mockFetch = vi.fn();
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.stubGlobal("fetch", mockFetch);
-  });
-
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
-  it("returns success with void data for 204 No Content", async () => {
-    const client = new OneNoteClient({ token: "token" });
-
-    mockFetch.mockResolvedValue({
-      ok: true,
-      status: 204,
-      text: vi.fn().mockResolvedValue(""),
-    });
-
-    const result = await client.requestEmpty({
-      path: "/me/onenote/pages/pg-1",
-      method: "DELETE",
-    });
-
-    expect(result.success).toBe(true);
-    if (result.success) {
-      expect(result.data).toBeUndefined();
-    }
-  });
-
-  it("returns success even when response has a body (body is discarded)", async () => {
-    const client = new OneNoteClient({ token: "token" });
-
-    mockFetch.mockResolvedValue({
-      ok: true,
-      status: 200,
-      text: vi.fn().mockResolvedValue(JSON.stringify({ ignored: true })),
-    });
-
-    const result = await client.requestEmpty({
-      path: "/me/onenote/pages/pg-1/content",
-      method: "PATCH",
-      body: [{ target: "body", action: "append", content: "<p>Hi</p>" }],
-    });
-
-    expect(result.success).toBe(true);
-    if (result.success) {
-      expect(result.data).toBeUndefined();
-    }
-  });
-
-  it("sends Authorization header and JSON body", async () => {
-    const client = new OneNoteClient({
-      token: "my-token",
-      baseUrl: "https://graph.test/v1.0/",
-    });
-
-    mockFetch.mockResolvedValue({
-      ok: true,
-      status: 204,
-      text: vi.fn().mockResolvedValue(""),
-    });
-
-    const patches = [{ target: "body", action: "append", content: "<p>X</p>" }];
-    await client.requestEmpty({
-      path: "/me/onenote/pages/pg-1/content",
-      method: "PATCH",
-      body: patches,
-    });
-
-    const [url, init] = vi.mocked(mockFetch).mock.calls[0] as [
-      string,
-      RequestInit,
-    ];
-    expect(url).toContain(
-      "https://graph.test/v1.0/me/onenote/pages/pg-1/content"
+describe("retries", () => {
+  it("retries idempotent requests and honours Retry-After", async () => {
+    const sent = queue(
+      status(429, { "retry-after": "2" }),
+      status(503),
+      jsonReply({ ok: true })
     );
-    expect(init.method).toBe("PATCH");
-    expect(init.body).toBe(JSON.stringify(patches));
-    expect(init.headers).toMatchObject({
-      Authorization: "Bearer my-token",
-      Accept: "application/json",
-      "Content-Type": "application/json",
-    });
+    await expect(client.json({ path: "/me" })).resolves.toEqual({ ok: true });
+    expect(sent).toHaveLength(3);
+    expect(sleep.mock.calls).toEqual([[2000], [1000]]);
   });
 
-  it("handles HTTP errors", async () => {
-    const client = new OneNoteClient({ token: "token" });
-
-    mockFetch.mockResolvedValue({
-      ok: false,
-      status: 404,
-      json: vi.fn().mockResolvedValue({
-        error: { message: "Page not found" },
-      }),
+  it("gives up after two retries or a long Retry-After", async () => {
+    queue(status(502), status(502), status(502));
+    await expect(client.json({ path: "/me" })).rejects.toMatchObject({
+      code: "SERVER_ERROR",
+      retryable: true,
     });
-
-    const result = await client.requestEmpty({
-      path: "/me/onenote/pages/bad-id",
-      method: "DELETE",
+    const sent = queue(status(429, { "retry-after": "3600" }));
+    await expect(client.json({ path: "/me" })).rejects.toMatchObject({
+      code: "RATE_LIMITED",
     });
+    expect(sent).toHaveLength(1);
+  });
 
-    expect(result.success).toBe(false);
-    if (!result.success) {
-      expect(result.error.code).toBe("NOT_FOUND");
+  it("repeats a POST only after 429", async () => {
+    let sent = queue(status(429), jsonReply({}));
+    await client.json({ method: "POST", path: "/me", json: {} });
+    expect(sent).toHaveLength(2);
+
+    for (const failure of [status(503), new TypeError("reset")]) {
+      sent = queue(failure);
+      await expect(
+        client.empty({ method: "PATCH", path: "/me", json: [] })
+      ).rejects.toThrow();
+      expect(sent).toHaveLength(1);
     }
   });
 
-  it("handles network errors", async () => {
-    const client = new OneNoteClient({ token: "token" });
-
-    mockFetch.mockRejectedValue(new Error("connection reset"));
-
-    const result = await client.requestEmpty({
-      path: "/me/onenote/pages/pg-1",
-      method: "DELETE",
+  it("retries network errors and reports timeouts", async () => {
+    const timeout = new DOMException("late", "TimeoutError");
+    queue(new TypeError("reset"), jsonReply([1]));
+    await expect(client.json({ path: "/me" })).resolves.toEqual([1]);
+    queue(timeout, timeout, timeout);
+    await expect(client.json({ path: "/me" })).rejects.toMatchObject({
+      code: "TIMEOUT",
     });
-
-    expect(result.success).toBe(false);
-    if (!result.success) {
-      expect(result.error.code).toBe("NETWORK_ERROR");
-    }
   });
 
-  it("handles timeout errors", async () => {
-    const client = new OneNoteClient({ token: "token", timeoutMs: 1 });
-
-    const timeoutError = Object.assign(new Error("timed out"), {
-      name: "AbortError",
-    });
-    mockFetch.mockRejectedValue(timeoutError);
-
-    const result = await client.requestEmpty({
-      path: "/me/onenote/pages/pg-1",
-      method: "DELETE",
-    });
-
-    expect(result.success).toBe(false);
-    if (!result.success) {
-      expect(result.error.code).toBe("TIMEOUT");
-    }
-  });
-
-  it("sends query params", async () => {
-    const client = new OneNoteClient({ token: "token" });
-
-    mockFetch.mockResolvedValue({
-      ok: true,
-      status: 204,
-      text: vi.fn().mockResolvedValue(""),
-    });
-
-    await client.requestEmpty({
-      path: "/me/onenote/pages/pg-1",
-      method: "DELETE",
-      params: { key: "value" },
-    });
-
-    const [url] = vi.mocked(mockFetch).mock.calls[0] as [string, RequestInit];
-    expect(url).toContain("key=value");
+  it("parses Retry-After dates", () => {
+    expect(retryAfterMs(new Date(0).toUTCString())).toBe(0);
+    expect(retryAfterMs("soon")).toBeUndefined();
+    expect(retryAfterMs(null)).toBeUndefined();
   });
 });
 
-describe("client factory helpers", () => {
-  it("createClientFromEnv returns missing token error when unset", () => {
-    const result = createClientFromEnv();
-
-    expect(result.success).toBe(false);
-    if (!result.success) {
-      expect(result.error.code).toBe("MISSING_TOKEN");
-    }
+describe("responses", () => {
+  it.each([
+    [400, "INVALID_REQUEST"],
+    [401, "UNAUTHORIZED"],
+    [403, "FORBIDDEN"],
+    [404, "NOT_FOUND"],
+    [409, "CONFLICT"],
+    [413, "TOO_LARGE"],
+    [418, "UNKNOWN"],
+    [500, "SERVER_ERROR"],
+  ])("maps HTTP %i to %s with the vendor message", async (code, expected) => {
+    queue(jsonReply({ error: { code: "20112", message: "Nope" } }, code));
+    const error = client.json({ path: "/me" });
+    await expect(error).rejects.toMatchObject({
+      code: expected,
+      statusCode: code,
+      apiMessage: "Nope (20112)",
+    });
   });
 
-  it("createClientFromEnv returns client when token exists", () => {
-    process.env["ONENOTE_ACCESS_TOKEN"] = "manual-token";
-
-    const result = createClientFromEnv();
-
-    expect(result.success).toBe(true);
-    if (result.success) {
-      expect(result.data).toBeInstanceOf(OneNoteClient);
-    }
+  it("handles empty and non-JSON bodies", async () => {
+    queue(status(204), new Response("<html>"));
+    await expect(client.json({ path: "/me" })).resolves.toBeUndefined();
+    await expect(client.json({ path: "/me" })).rejects.toThrow("non-JSON");
   });
 
-  it("createClientFromAuth returns missing token error on auth failures", async () => {
-    delete process.env["ONENOTE_ACCESS_TOKEN"];
-    delete process.env["ONENOTE_OAUTH_CLIENT_ID"];
-    delete process.env["ONENOTE_OAUTH_CLIENT_SECRET"];
+  it("limits downloads by declared and actual size", async () => {
+    queue(new Response("abc", { headers: { "content-length": "3" } }));
+    await expect(client.binary({ path: "/me" }, 2)).rejects.toMatchObject({
+      code: "TOO_LARGE",
+    });
+    queue(new Response("abc"));
+    await expect(client.binary({ path: "/me" }, 2)).rejects.toMatchObject({
+      code: "TOO_LARGE",
+    });
+    queue(new Response("ab"));
+    const file = await client.binary({ path: "/me" }, 2);
+    expect(file.bytes).toHaveLength(2);
+  });
+});
 
-    const result = await createClientFromAuth();
-
-    expect(result.success).toBe(false);
-    if (!result.success) {
-      expect(result.error.code).toBe("MISSING_TOKEN");
-    }
+describe("where the token goes", () => {
+  it.each([
+    "https://evil.example/v1.0/me/onenote/pages",
+    "http://graph.microsoft.com/v1.0/me/onenote/pages",
+    "https://user@graph.microsoft.com/v1.0/me/onenote/pages",
+    "https://graph.microsoft.com/beta/me/onenote/pages",
+    "not a url",
+  ])("refuses %s", async (link) => {
+    const sent = queue();
+    await expect(client.json({ path: link })).rejects.toMatchObject({
+      code: "INVALID_REQUEST",
+    });
+    expect(sent).toHaveLength(0);
   });
 
-  it("createClientFromAuth returns a client when auth succeeds", async () => {
-    const authModule = await import("./auth.js");
-    const spy = vi
-      .spyOn(authModule, "getOneNoteAccessToken")
-      .mockResolvedValue({ accessToken: "token-from-auth", source: "cache" });
+  it("follows same-host redirects only", async () => {
+    const sent = queue(
+      status(302, { location: `${GRAPH}/me/other` }),
+      jsonReply({})
+    );
+    await client.json({ path: "/me" });
+    expect(sent[1]?.url.href).toBe(`${GRAPH}/me/other`);
 
-    const result = await createClientFromAuth();
+    const offsite = queue(status(302, { location: "https://evil.example/x" }));
+    await expect(client.json({ path: "/me" })).rejects.toThrow("Refusing");
+    expect(offsite).toHaveLength(1);
 
-    expect(result.success).toBe(true);
-    if (result.success) {
-      expect(result.data).toBeInstanceOf(OneNoteClient);
-    }
-
-    spy.mockRestore();
+    queue(status(307, { location: `${GRAPH}/me` }));
+    await expect(
+      client.json({ method: "POST", path: "/me", json: {} })
+    ).rejects.toThrow("redirect");
   });
 
-  it("createClientFromAuth maps unknown auth failures", async () => {
-    const authModule = await import("./auth.js");
-    const spy = vi
-      .spyOn(authModule, "getOneNoteAccessToken")
-      .mockRejectedValue(new Error("unexpected auth failure"));
+  it("uses ONENOTE_GRAPH_BASE_URL and rejects unknown hosts", async () => {
+    vi.stubEnv("ONENOTE_GRAPH_BASE_URL", "https://graph.microsoft.us/v1.0/");
+    const sent = queue(jsonReply({}));
+    await new OneNoteClient({ token: "t" }).json({ path: "/me" });
+    expect(sent[0]?.url.href).toBe("https://graph.microsoft.us/v1.0/me");
 
-    const result = await createClientFromAuth();
+    vi.stubEnv("NODE_ENV", "production");
+    expect(
+      () => new OneNoteClient({ token: "t", baseUrl: "https://evil.example" })
+    ).toThrow("not in the allowed list");
+  });
+});
 
-    expect(result.success).toBe(false);
-    if (!result.success) {
-      expect(result.error.code).toBe("UNKNOWN");
-    }
+describe("getAll", () => {
+  it("follows every nextLink", async () => {
+    queue(
+      jsonReply({ value: [1], "@odata.nextLink": `${GRAPH}/me/more` }),
+      jsonReply({ value: [2] })
+    );
+    await expect(getAll(client, { path: "/me" })).resolves.toEqual([1, 2]);
+  });
 
-    spy.mockRestore();
+  it("fails instead of returning a partial list", async () => {
+    fakeGraph(() =>
+      jsonReply({ value: [1], "@odata.nextLink": `${GRAPH}/me/more` })
+    );
+    await expect(getAll(client, { path: "/me" })).rejects.toThrow(
+      "result pages"
+    );
+    fakeGraph(() => jsonReply({ value: "x" }));
+    await expect(getAll(client, { path: "/me" })).rejects.toThrow("collection");
+    fakeGraph(() => jsonReply({}));
+    await expect(getAll(client, { path: "/me" })).resolves.toEqual([]);
   });
 });

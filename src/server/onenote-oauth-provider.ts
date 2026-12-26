@@ -18,17 +18,22 @@
  */
 
 import type { Response as ExpressResponse } from "express";
-import type {
-  OAuthServerProvider,
-  AuthorizationParams,
-} from "@modelcontextprotocol/sdk/server/auth/provider.js";
-import type { OAuthRegisteredClientsStore } from "@modelcontextprotocol/sdk/server/auth/clients.js";
-import type {
-  OAuthClientInformationFull,
-  OAuthTokens,
-  OAuthTokenRevocationRequest,
-} from "@modelcontextprotocol/sdk/shared/auth.js";
-import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
+import {
+  InvalidClientMetadataError,
+  InvalidGrantError,
+  ServerError,
+  type AuthorizationParams,
+  type OAuthRegisteredClientsStore,
+  type OAuthServerProvider,
+} from "@modelcontextprotocol/server-legacy/auth";
+import {
+  OAuthError,
+  OAuthErrorCode,
+  type AuthInfo,
+  type OAuthClientInformationFull,
+  type OAuthTokenRevocationRequest,
+  type OAuthTokens,
+} from "@modelcontextprotocol/server";
 
 import type { HttpServerConfig } from "./config.js";
 import {
@@ -38,7 +43,6 @@ import {
 } from "./server-token-store.js";
 import { z } from "zod";
 import { FETCH_TIMEOUT_MS } from "../constants.js";
-import { saveTokens } from "../onenote/token-store.js";
 
 /** Zod schema for Microsoft token response validation in the proxy path */
 const MicrosoftTokenResponseSchema = z.object({
@@ -72,7 +76,7 @@ export class OneNoteClientsStore implements OAuthRegisteredClientsStore {
     >
   ): OAuthClientInformationFull {
     if (this.clients.size >= MAX_REGISTERED_CLIENTS) {
-      throw new Error("Too many registered clients");
+      throw new InvalidClientMetadataError("Too many registered clients");
     }
     const client: OAuthClientInformationFull = {
       ...clientMetadata,
@@ -153,6 +157,9 @@ export class OneNoteProxyOAuthProvider implements OAuthServerProvider {
       redirectUri: params.redirectUri,
       scope: params.scopes?.join(" "),
     };
+    if (params.issuer !== undefined) {
+      pendingRequest.issuer = params.issuer;
+    }
     if (params.state && params.state.length > 0) {
       pendingRequest.clientState = params.state;
     }
@@ -184,7 +191,7 @@ export class OneNoteProxyOAuthProvider implements OAuthServerProvider {
   ): Promise<string> {
     const entry = this.tokenStore.getAuthCode(authorizationCode);
     if (!entry) {
-      throw new Error("Invalid authorization code");
+      throw new InvalidGrantError("Invalid authorization code");
     }
     return entry.codeChallenge;
   }
@@ -204,17 +211,19 @@ export class OneNoteProxyOAuthProvider implements OAuthServerProvider {
     // Get and consume the auth code
     const codeEntry = this.tokenStore.consumeAuthCode(authorizationCode);
     if (!codeEntry) {
-      throw new Error("Invalid or expired authorization code");
+      throw new InvalidGrantError("Invalid or expired authorization code");
     }
 
     // Verify client matches
     if (codeEntry.clientId !== client.client_id) {
-      throw new Error("Authorization code was not issued to this client");
+      throw new InvalidGrantError(
+        "Authorization code was not issued to this client"
+      );
     }
 
     // Verify redirect_uri matches
     if (redirectUri && codeEntry.redirectUri !== redirectUri) {
-      throw new Error("redirect_uri mismatch");
+      throw new InvalidGrantError("redirect_uri mismatch");
     }
 
     // Note: PKCE validation is handled by the SDK via challengeForAuthorizationCode()
@@ -260,12 +269,14 @@ export class OneNoteProxyOAuthProvider implements OAuthServerProvider {
     // Get refresh token entry
     const refreshEntry = this.tokenStore.getRefreshToken(refreshToken);
     if (!refreshEntry) {
-      throw new Error("Invalid refresh token");
+      throw new InvalidGrantError("Invalid refresh token");
     }
 
     // Verify client matches
     if (refreshEntry.clientId !== client.client_id) {
-      throw new Error("Refresh token was not issued to this client");
+      throw new InvalidGrantError(
+        "Refresh token was not issued to this client"
+      );
     }
 
     // Refresh against Microsoft -- scope is required for Microsoft token refresh
@@ -277,24 +288,13 @@ export class OneNoteProxyOAuthProvider implements OAuthServerProvider {
       scope: this.config.scopes.join(" "),
     });
 
-    const controller = new AbortController();
-    /* v8 ignore start -- timeout callback only fires on real network delays */
-    const timeoutId = setTimeout(() => {
-      controller.abort();
-    }, FETCH_TIMEOUT_MS);
-    /* v8 ignore stop */
-
-    let response: Response;
-    try {
-      response = await fetch(this.getTokenEndpoint(), {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: body.toString(),
-        signal: controller.signal,
-      });
-    } finally {
-      clearTimeout(timeoutId);
-    }
+    const response = await fetch(this.getTokenEndpoint(), {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: body.toString(),
+      redirect: "error",
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    });
 
     if (!response.ok) {
       const text = await response.text();
@@ -316,13 +316,15 @@ export class OneNoteProxyOAuthProvider implements OAuthServerProvider {
       } catch {
         // Response is not JSON, use generic message
       }
-      throw new Error(errorMessage);
+      // Microsoft answers 400 when the grant itself is no longer valid.
+      if (response.status === 400) throw new InvalidGrantError(errorMessage);
+      throw new ServerError(errorMessage);
     }
 
     const msTokensRaw: unknown = await response.json();
     const msTokensParsed = MicrosoftTokenResponseSchema.safeParse(msTokensRaw);
     if (!msTokensParsed.success) {
-      throw new Error(
+      throw new ServerError(
         `Invalid Microsoft token response: ${msTokensParsed.error.message}`
       );
     }
@@ -337,31 +339,6 @@ export class OneNoteProxyOAuthProvider implements OAuthServerProvider {
       clientId: client.client_id,
       scope: refreshEntry.scope,
     });
-
-    // Persist refreshed Microsoft tokens to disk for stdio mode fallback
-    try {
-      const tokenData: {
-        accessToken: string;
-        refreshToken?: string;
-        expiresAt?: string;
-      } = {
-        accessToken: msTokens.access_token,
-      };
-      if (msTokens.refresh_token !== undefined) {
-        tokenData.refreshToken = msTokens.refresh_token;
-      }
-      if (msTokens.expires_in !== undefined) {
-        tokenData.expiresAt = new Date(
-          Date.now() + msTokens.expires_in * 1000
-        ).toISOString();
-      }
-      saveTokens(tokenData);
-    } catch (err) {
-      console.error(
-        "[onenote-mcp] Failed to persist refreshed tokens to disk:",
-        err
-      );
-    }
 
     let newRefreshToken: string | undefined;
     if (msTokens.refresh_token) {
@@ -389,7 +366,10 @@ export class OneNoteProxyOAuthProvider implements OAuthServerProvider {
   async verifyAccessToken(token: string): Promise<AuthInfo> {
     const entry = this.tokenStore.getAccessToken(token);
     if (!entry) {
-      throw new Error("Invalid or expired token");
+      throw new OAuthError(
+        OAuthErrorCode.InvalidToken,
+        "Invalid or expired token"
+      );
     }
 
     return {
@@ -408,16 +388,16 @@ export class OneNoteProxyOAuthProvider implements OAuthServerProvider {
    */
   // eslint-disable-next-line @typescript-eslint/require-await
   async revokeToken(
-    _client: OAuthClientInformationFull,
+    client: OAuthClientInformationFull,
     request: OAuthTokenRevocationRequest
   ): Promise<void> {
-    const { token, token_type_hint } = request;
-
-    if (token_type_hint === "refresh_token") {
-      this.tokenStore.revokeRefreshToken(token);
-    } else {
-      // Try both - token could be either type
+    // RFC 7009: a client may only revoke tokens that were issued to it. The
+    // type hint is only a hint, so both kinds are checked.
+    const { token } = request;
+    if (this.tokenStore.getAccessToken(token)?.clientId === client.client_id) {
       this.tokenStore.revokeAccessToken(token);
+    }
+    if (this.tokenStore.getRefreshToken(token)?.clientId === client.client_id) {
       this.tokenStore.revokeRefreshToken(token);
     }
   }
@@ -466,25 +446,14 @@ export async function handleMicrosoftOAuthCallback(
 
   let msTokens: z.infer<typeof MicrosoftTokenResponseSchema>;
 
-  const controller = new AbortController();
-  /* v8 ignore start -- timeout callback only fires on real network delays */
-  const timeoutId = setTimeout(() => {
-    controller.abort();
-  }, FETCH_TIMEOUT_MS);
-  /* v8 ignore stop */
-
   try {
-    let response: Response;
-    try {
-      response = await fetch(tokenEndpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: body.toString(),
-        signal: controller.signal,
-      });
-    } finally {
-      clearTimeout(timeoutId);
-    }
+    const response = await fetch(tokenEndpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: body.toString(),
+      redirect: "error",
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    });
 
     if (!response.ok) {
       const text = await response.text();
@@ -531,29 +500,6 @@ export async function handleMicrosoftOAuthCallback(
     scope: pending.scope,
   });
 
-  // Persist Microsoft tokens to disk for stdio mode fallback
-  try {
-    const tokenData: {
-      accessToken: string;
-      refreshToken?: string;
-      expiresAt?: string;
-    } = {
-      accessToken: msTokens.access_token,
-    };
-    if (msTokens.refresh_token !== undefined) {
-      tokenData.refreshToken = msTokens.refresh_token;
-    }
-    if (msTokens.expires_in !== undefined) {
-      tokenData.expiresAt = new Date(
-        Date.now() + msTokens.expires_in * 1000
-      ).toISOString();
-    }
-    saveTokens(tokenData);
-  } catch (err) {
-    // Non-fatal: stdio mode may not work but HTTP mode continues
-    console.error("[onenote-mcp] Failed to persist tokens to disk:", err);
-  }
-
   // Build redirect URL back to MCP client
   const redirectUrl = new URL(pending.redirectUri);
   redirectUrl.searchParams.set("code", ourCode);
@@ -563,6 +509,11 @@ export async function handleMicrosoftOAuthCallback(
     redirectUrl.searchParams.set("state", pending.clientState);
   } else {
     redirectUrl.searchParams.set("state", state);
+  }
+
+  // RFC 9207: name the issuer, so a client can detect a mixed-up response.
+  if (pending.issuer !== undefined) {
+    redirectUrl.searchParams.set("iss", pending.issuer);
   }
 
   return { redirectUrl: redirectUrl.toString() };

@@ -13,6 +13,10 @@ export function sanitizeId(id: string, paramName: string): string {
   if (!id || id.trim().length === 0) {
     throw new Error(`${paramName} must not be empty`);
   }
+  // URL parsing collapses "." and ".." segments, which encoding leaves alone.
+  if (id === "." || id === "..") {
+    throw new Error(`${paramName} is not a valid ID`);
+  }
   // Encode to prevent path traversal (../), query injection (?), fragment injection (#)
   return encodeURIComponent(id);
 }

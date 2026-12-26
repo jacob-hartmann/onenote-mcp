@@ -9,7 +9,7 @@
 [![License](https://img.shields.io/github/license/jacob-hartmann/onenote-mcp)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D22-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 
-A [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server for Microsoft OneNote, authenticated via OAuth. Provides full read/write access to notebooks, sections, and pages through 16 tools, 5 resources, and 3 prompt templates.
+A [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server for Microsoft OneNote. It covers the 32 OneNote operations documented for Microsoft Graph v1.0 with 26 tools, and adds resources and prompts. It speaks MCP 2026-07-28 and still serves 2025 clients.
 
 ## Quick Start
 
@@ -96,77 +96,131 @@ On first use, the server will:
 
 ## Transport Mode
 
-This server uses **STDIO** transport exclusively.
+The server uses stdio by default.
+
+Set `MCP_TRANSPORT=http` to serve Streamable HTTP at `/mcp` instead. In this mode the server is an OAuth proxy, so each client signs in with its own Microsoft account. Register `http://localhost:3001/oauth/callback` (or your issuer URL plus `/oauth/callback`) as a redirect URI in the Entra app. The endpoint is stateless and keeps no sessions.
+
+On a loopback address the server only accepts localhost `Host` and `Origin` headers. If you bind to another address, put it behind a proxy that restricts them, and use an `https` `MCP_ISSUER_URL`.
 
 ## Tools
 
-The server exposes 16 tools for interacting with OneNote:
+Tool groups can be selected with `ONENOTE_TOOLSETS`. `ONENOTE_READ_ONLY=true` keeps only the tools that change nothing.
 
-| Tool                     | Description                                                         |
-| ------------------------ | ------------------------------------------------------------------- |
-| `list-notebooks`         | List all notebooks accessible to the authenticated user             |
-| `get-notebook`           | Get detailed information about a specific notebook                  |
-| `list-section-groups`    | List section groups in a notebook or across all notebooks           |
-| `get-section-group`      | Get details of a specific section group including its sections      |
-| `list-sections`          | List sections in a notebook, section group, or across all notebooks |
-| `get-section`            | Get detailed information about a specific section                   |
-| `create-section`         | Create a new section in a notebook or section group                 |
-| `list-pages`             | List pages in a specific section                                    |
-| `get-page`               | Get metadata for a specific page (title, timestamps, parent info)   |
-| `get-page-content`       | Get the full HTML content of a page                                 |
-| `get-page-preview`       | Get a short text preview of a page (up to 300 characters)           |
-| `create-page`            | Create a new page in a section with HTML content                    |
-| `update-page`            | Update page content using JSON patch commands                       |
-| `delete-page`            | Permanently delete a page                                           |
-| `search-pages`           | Search pages by keyword across titles and content                   |
-| `get-notebook-hierarchy` | Get the complete notebook/section-group/section tree in one call    |
+### notebooks
+
+| Tool                        | Description                                            |
+| --------------------------- | ------------------------------------------------------ |
+| `list-notebooks`            | List notebooks                                         |
+| `get-notebook`              | Get a notebook with its sections and section groups    |
+| `create-notebook`           | Create a notebook                                      |
+| `get-recent-notebooks`      | List recently opened notebooks                         |
+| `get-notebook-from-web-url` | Look up a notebook by its web URL                      |
+| `copy-notebook`             | Copy a notebook (asynchronous)                         |
+| `get-notebook-hierarchy`    | Get the whole notebook, section group and section tree |
+
+### section-groups
+
+| Tool                   | Description                           |
+| ---------------------- | ------------------------------------- |
+| `list-section-groups`  | List section groups                   |
+| `get-section-group`    | Get a section group with its children |
+| `create-section-group` | Create a section group                |
+
+### sections
+
+| Tool                            | Description                                      |
+| ------------------------------- | ------------------------------------------------ |
+| `list-sections`                 | List sections                                    |
+| `get-section`                   | Get a section                                    |
+| `create-section`                | Create a section                                 |
+| `copy-section-to-notebook`      | Copy a section to a notebook (asynchronous)      |
+| `copy-section-to-section-group` | Copy a section to a section group (asynchronous) |
+
+### pages
+
+| Tool                   | Description                                                       |
+| ---------------------- | ----------------------------------------------------------------- |
+| `list-pages`           | List pages in one section or in all sections                      |
+| `search-pages`         | Find pages by title. Page bodies are not searched                 |
+| `get-page`             | Get page metadata                                                 |
+| `get-page-content`     | Get the page HTML                                                 |
+| `get-page-preview`     | Get up to 300 characters of page text                             |
+| `create-page`          | Create a page from HTML, with optional images and files as base64 |
+| `update-page`          | Change parts of a page                                            |
+| `delete-page`          | Permanently delete a page                                         |
+| `copy-page-to-section` | Copy a page to a section (asynchronous)                           |
+| `get-resource`         | Download an image or file from a page, up to 5 MiB                |
+
+### operations
+
+| Tool            | Description                |
+| --------------- | -------------------------- |
+| `get-operation` | Check the status of a copy |
+
+### Lists, copies and uploads
+
+- List tools return one page as `{ "items": [...], "nextLink": "..." }`. Pass `nextLink` back to get the next page.
+- Copy tools return an `operationId`. Poll `get-operation` until it reports `completed` or `failed`.
+- `create-page` and `update-page` take up to 5 `parts` (`name`, `contentType`, base64 `data`). Refer to a part from the HTML as `name:<name>`. The request limit is 4 MB. The server does not read local files.
+
+## Other notebook roots and scopes
+
+Tools work on your own notebooks by default. Most accept `root`, such as `{ "type": "groups", "id": "..." }`, with `type` set to `users`, `groups` or `sites`. Some tools accept fewer roots; the input schema lists them.
+
+The default scope is `Notes.ReadWrite`, which covers your own notebooks. To reach other users', groups' or sites' notebooks, add `Notes.ReadWrite.All` (or `Notes.Read.All` for reading) to `ONENOTE_OAUTH_SCOPES`. These are work or school account permissions, and your tenant may require admin consent. The signed-in user also needs access to the notebook.
 
 ## Resources
 
-The server exposes 5 resources for direct data access:
+| Resource                                    | Content                                 |
+| ------------------------------------------- | --------------------------------------- |
+| `onenote://notebooks`                       | All notebooks                           |
+| `onenote://section-groups`                  | All section groups                      |
+| `onenote://sections`                        | All sections                            |
+| `onenote://notebooks/{notebookId}`          | A notebook with its sections and groups |
+| `onenote://section-groups/{sectionGroupId}` | A section group                         |
+| `onenote://sections/{sectionId}`            | A section                               |
+| `onenote://notebooks/{notebookId}/sections` | Sections in a notebook                  |
+| `onenote://sections/{sectionId}/pages`      | Pages in a section                      |
+| `onenote://pages/{pageId}`                  | Page HTML                               |
 
-| Resource            | URI                                         | Description                                              |
-| ------------------- | ------------------------------------------- | -------------------------------------------------------- |
-| `notebooks-list`    | `onenote://notebooks`                       | List of all notebooks                                    |
-| `notebook`          | `onenote://notebooks/{notebookId}`          | A specific notebook with its sections and section groups |
-| `notebook-sections` | `onenote://notebooks/{notebookId}/sections` | Sections in a specific notebook                          |
-| `section-pages`     | `onenote://sections/{sectionId}/pages`      | Pages in a specific section                              |
-| `page-content`      | `onenote://pages/{pageId}`                  | The HTML content of a specific page                      |
+The ID templates support completion.
 
 ## Prompts
 
-The server includes 3 prompt templates for common workflows:
-
-| Prompt           | Description                                                         |
-| ---------------- | ------------------------------------------------------------------- |
-| `summarize-page` | Fetch and summarize the content of a specific OneNote page          |
-| `search-notes`   | Guide through a search workflow across OneNote notes                |
-| `create-note`    | Guide through creating a new page in the right notebook and section |
+| Prompt           | Description                                 |
+| ---------------- | ------------------------------------------- |
+| `summarize-page` | Summarize a page                            |
+| `search-notes`   | Find pages by title and read them           |
+| `create-note`    | Create a page in the right notebook section |
 
 ## Configuration Reference
 
-| Variable                           | Required | Default                                                   | Description                            |
-| ---------------------------------- | -------- | --------------------------------------------------------- | -------------------------------------- |
-| `ONENOTE_OAUTH_CLIENT_ID`          | Yes\*    | -                                                         | OAuth client ID                        |
-| `ONENOTE_OAUTH_CLIENT_SECRET`      | Yes\*    | -                                                         | OAuth client secret                    |
-| `ONENOTE_ACCESS_TOKEN`             | No       | -                                                         | Manual token override (bypasses OAuth) |
-| `ONENOTE_OAUTH_TENANT`             | No       | `common`                                                  | OAuth tenant selector                  |
-| `ONENOTE_OAUTH_REDIRECT_URI`       | No       | `http://localhost:3000/callback`                          | OAuth callback URI                     |
-| `ONENOTE_OAUTH_SCOPES`             | No       | `offline_access openid profile User.Read Notes.ReadWrite` | Space-delimited OAuth scopes           |
-| `ONENOTE_TOKEN_STORE_PATH`         | No       | platform default                                          | Token cache file path                  |
-| `ONENOTE_OAUTH_AUTHORITY_BASE_URL` | No       | `https://login.microsoftonline.com`                       | OAuth authority base override          |
-| `ONENOTE_GRAPH_BASE_URL`           | No       | `https://graph.microsoft.com/v1.0`                        | Graph API base override                |
+| Variable                           | Required | Default                                                   | Description                                                                       |
+| ---------------------------------- | -------- | --------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| `ONENOTE_OAUTH_CLIENT_ID`          | Yes\*    | -                                                         | OAuth client ID                                                                   |
+| `ONENOTE_OAUTH_CLIENT_SECRET`      | Yes\*    | -                                                         | OAuth client secret                                                               |
+| `ONENOTE_ACCESS_TOKEN`             | No       | -                                                         | Manual token override (bypasses OAuth)                                            |
+| `ONENOTE_OAUTH_TENANT`             | No       | `common`                                                  | OAuth tenant selector                                                             |
+| `ONENOTE_OAUTH_REDIRECT_URI`       | No       | `http://localhost:3000/callback`                          | OAuth callback URI                                                                |
+| `ONENOTE_OAUTH_SCOPES`             | No       | `offline_access openid profile User.Read Notes.ReadWrite` | Space-delimited OAuth scopes                                                      |
+| `ONENOTE_TOKEN_STORE_PATH`         | No       | platform default                                          | Token cache file path                                                             |
+| `ONENOTE_OAUTH_AUTHORITY_BASE_URL` | No       | `https://login.microsoftonline.com`                       | OAuth authority base override                                                     |
+| `ONENOTE_GRAPH_BASE_URL`           | No       | `https://graph.microsoft.com/v1.0`                        | Graph API base override                                                           |
+| `ONENOTE_TOOLSETS`                 | No       | all groups                                                | Comma-separated: `notebooks`, `section-groups`, `sections`, `pages`, `operations` |
+| `ONENOTE_READ_ONLY`                | No       | `false`                                                   | `true` exposes only tools that change nothing                                     |
+| `MCP_TRANSPORT`                    | No       | `stdio`                                                   | `http` for Streamable HTTP                                                        |
+| `MCP_SERVER_HOST`                  | No       | `127.0.0.1`                                               | HTTP bind address                                                                 |
+| `MCP_SERVER_PORT`                  | No       | `3001`                                                    | HTTP port                                                                         |
+| `MCP_ISSUER_URL`                   | No       | `http://localhost:{port}`                                 | Public URL of the HTTP server                                                     |
 
 \* Required unless `ONENOTE_ACCESS_TOKEN` is set.
 
 ## Features
 
-- 16 MCP tools for full OneNote read/write access (notebooks, sections, pages)
-- 5 MCP resources for direct data access via URI templates
-- 3 MCP prompt templates for common workflows (summarize, search, create)
+- Stdio and Streamable HTTP transports
 - OAuth authorization code flow with automatic token refresh
 - Secure token cache with platform-specific default locations
-- Microsoft Graph API client with error handling and pagination
+- Microsoft Graph API client with timeouts, retries and pagination
 - Security hardening (CodeQL, dependency review, Scorecard, SBOM)
 - CI/CD with automated release and npm trusted publishing
 

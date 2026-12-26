@@ -26,6 +26,8 @@ export interface PendingAuthRequest {
    * Must be echoed back to the client on the final redirect.
    */
   clientState?: string;
+  /** This server's issuer identifier, returned to the client as `iss`. */
+  issuer?: string;
   scope: string | undefined;
   createdAt: number;
 }
