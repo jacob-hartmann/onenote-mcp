@@ -10,6 +10,9 @@ export type OneNoteErrorCode =
   | "UNAUTHORIZED"
   | "FORBIDDEN"
   | "NOT_FOUND"
+  | "INVALID_REQUEST"
+  | "CONFLICT"
+  | "TOO_LARGE"
   | "RATE_LIMITED"
   | "SERVER_ERROR"
   | "NETWORK_ERROR"
@@ -32,24 +35,11 @@ export class OneNoteClientError extends Error {
   }
 }
 
-/** Success result from an OneNote API call */
-export interface OneNoteSuccess<T> {
-  success: true;
-  data: T;
-}
-
-/** Error result from an OneNote API call */
-export interface OneNoteError {
-  success: false;
-  error: OneNoteClientError;
-}
-
-/** Discriminated union for API results */
-export type OneNoteResult<T> = OneNoteSuccess<T> | OneNoteError;
-
 /** OneNote client configuration */
 export interface OneNoteClientConfig {
   token: string;
   baseUrl?: string;
   timeoutMs?: number;
+  /** Delay function used between retries. */
+  sleep?: (ms: number) => Promise<void>;
 }

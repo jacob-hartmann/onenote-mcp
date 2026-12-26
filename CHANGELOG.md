@@ -7,6 +7,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-26
+
+Full coverage of the OneNote API in Microsoft Graph v1.0, on MCP 2026-07-28.
+
+### Breaking changes
+
+| Old                                                                                     | New                                                           |
+| --------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| List tools returned `{ notebooks }`, `{ sectionGroups }`, `{ sections }` or `{ pages }` | `{ items, nextLink }`, one page per call                      |
+| `search-pages` sent an undocumented `$search` and claimed to search content             | Matches page titles only (documented `title` filter)          |
+| `get-notebook-hierarchy` returned `{ notebooks }`                                       | `{ items }`, and fails rather than returning part of the tree |
+| `update-page` and `delete-page` returned a sentence                                     | `{ success, pageId }`                                         |
+| Section names could contain a backslash                                                 | Rejected, as OneNote does not allow it                        |
+| HTTP mode kept sessions (`Mcp-Session-Id`, `GET` and `DELETE` on `/mcp`)                | Stateless; only `POST` is used                                |
+| HTTP mode on a loopback address accepted any `Origin` on its OAuth endpoints            | Only localhost origins                                        |
+
+An HTTP sign-in no longer writes the local token file. A stdio session on the same machine needs its own sign-in.
+
+### Added
+
+- Tools: `create-notebook`, `get-recent-notebooks`, `get-notebook-from-web-url`, `copy-notebook`, `create-section-group`, `copy-section-to-notebook`, `copy-section-to-section-group`, `copy-page-to-section`, `get-resource` and `get-operation`.
+- A `root` input for the notebooks of users, groups and SharePoint sites.
+- OData inputs (`filter`, `orderby`, `select`, `expand`, `top`, `skip`, `count`) on list tools.
+- Images and files in `create-page` and `update-page`, supplied as base64.
+- Output schemas, titles and annotations on tools.
+- Resources for section groups, sections and single objects, with ID completion.
+- `ONENOTE_TOOLSETS` and `ONENOTE_READ_ONLY`.
+- `iss` in OAuth authorization responses (RFC 9207).
+
+### Changed
+
+- Moved to the MCP TypeScript SDK 2 packages and protocol 2026-07-28. 2025 clients still work.
+- Requests to Graph have a timeout and retry throttling and transient errors. A `POST` is repeated only after HTTP 429.
+
+### Fixed
+
+- Void elements such as `<br/>` were written as `<br//>`.
+- `ONENOTE_GRAPH_BASE_URL` was documented but ignored.
+- HTTP mode answered an invalid bearer token or grant with status 500.
+- HTTP mode reported a successful start when its port was already taken.
+- Long lists and deep hierarchies could be returned incomplete without saying so.
+
+### Security
+
+- IDs of `.` or `..` are rejected, so they cannot change the request path.
+- Only same-host links and redirects are followed with the access token.
+- A client can revoke only the tokens issued to it.
+- HTTP mode keeps users' Microsoft tokens in memory only. Before, each sign-in or refresh overwrote the local token file, so a stdio session could act as the last HTTP user. stdio now needs its own sign-in.
+
 ## [1.1.0] - 2026-12-26
 
 Dependency release. Tools, resources and prompts are unchanged.

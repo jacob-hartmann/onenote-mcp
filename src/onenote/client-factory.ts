@@ -1,54 +1,41 @@
 /**
  * OneNote Client Factory
  *
- * Shared factory for creating OneNoteClient instances.
+ * Creates a client for one request. In HTTP mode the token comes from that
+ * request's verified bearer token; over stdio it comes from the local auth chain.
  */
 
-import type { RequestHandlerExtra } from "@modelcontextprotocol/sdk/shared/protocol.js";
-import type {
-  ServerRequest,
-  ServerNotification,
-} from "@modelcontextprotocol/sdk/types.js";
-import { OneNoteClient, createClientFromAuth } from "./client.js";
-
-export type OneNoteClientResult =
-  { success: true; client: OneNoteClient } | { success: false; error: string };
+import type { AuthInfo } from "@modelcontextprotocol/server";
+import { getOneNoteAccessToken } from "./auth.js";
+import { OneNoteClient } from "./client.js";
+import { OneNoteClientError } from "./types.js";
 
 /**
- * Get a OneNoteClient from MCP request context.
- *
- * In HTTP mode the OAuth proxy stores the Microsoft access token in
- * `extra.authInfo.extra.oneNoteToken`. When present, a client is created
- * directly with that token. Otherwise falls back to the local OAuth flow
- * used in STDIO mode.
+ * @param http - The HTTP request context (`ctx.http`). Undefined over stdio.
  */
-export async function getOneNoteClient(
-  extra: RequestHandlerExtra<ServerRequest, ServerNotification>
-): Promise<OneNoteClientResult> {
-  // HTTP mode: use token from OAuth proxy
-  const token = extra.authInfo?.extra?.["oneNoteToken"];
-  if (typeof token === "string") {
-    return { success: true, client: new OneNoteClient({ token }) };
+export async function getOneNoteClient(http?: {
+  authInfo?: AuthInfo | undefined;
+}): Promise<OneNoteClient> {
+  // HTTP requests must never fall back to the local user's credentials.
+  if (http) {
+    const token = http.authInfo?.extra?.["oneNoteToken"];
+    if (typeof token !== "string" || token === "") {
+      throw new OneNoteClientError(
+        "The request carries no OneNote authorization",
+        "MISSING_TOKEN"
+      );
+    }
+    return new OneNoteClient({ token });
   }
 
-  // STDIO mode: fall back to local OAuth / env token
-  const clientResult = await createClientFromAuth();
-  if (!clientResult.success) {
-    return { success: false, error: clientResult.error.message };
+  let token: string;
+  try {
+    token = (await getOneNoteAccessToken()).accessToken;
+  } catch (error) {
+    throw new OneNoteClientError(
+      error instanceof Error ? error.message : "Unknown authentication error",
+      "MISSING_TOKEN"
+    );
   }
-
-  return { success: true, client: clientResult.data };
-}
-
-/**
- * Get a OneNoteClient, throwing on error.
- */
-export async function getOneNoteClientOrThrow(
-  extra: RequestHandlerExtra<ServerRequest, ServerNotification>
-): Promise<OneNoteClient> {
-  const result = await getOneNoteClient(extra);
-  if (!result.success) {
-    throw new Error(result.error);
-  }
-  return result.client;
+  return new OneNoteClient({ token });
 }

@@ -54,7 +54,7 @@ export function sanitizeHtmlForXhtml(html: string): string {
     result = result.replace(
       new RegExp(`<(${tag})(\\s[^>]*)?>(?!\\s*</${tag}>)`, "gi"),
       (_match, name: string, attrs: string | undefined) =>
-        `<${name}${attrs ?? ""}/>`
+        `<${name}${(attrs ?? "").replace(/\/$/, "")}/>`
     );
   }
   // Escape bare ampersands (not part of entities)
@@ -70,8 +70,15 @@ export function sanitizeHtmlForXhtml(html: string): string {
  * The Graph API expects a full XHTML document. The body content is sanitized
  * to convert common HTML patterns to valid XHTML.
  */
-export function buildPageHtml(title: string, bodyContent?: string): string {
+export function buildPageHtml(
+  title: string,
+  bodyContent?: string,
+  created?: string
+): string {
   const escapedTitle = escapeHtml(title);
   const body = bodyContent ? sanitizeHtmlForXhtml(bodyContent) : "";
-  return `<!DOCTYPE html>\n<html>\n  <head>\n    <title>${escapedTitle}</title>\n  </head>\n  <body>\n    ${body}\n  </body>\n</html>`;
+  const meta = created
+    ? `\n    <meta name="created" content="${escapeHtml(created)}"/>`
+    : "";
+  return `<!DOCTYPE html>\n<html>\n  <head>\n    <title>${escapedTitle}</title>${meta}\n  </head>\n  <body>\n    ${body}\n  </body>\n</html>`;
 }

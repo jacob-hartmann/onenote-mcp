@@ -34,12 +34,6 @@ export const DEFAULT_OAUTH_SCOPES = [
 /** OAuth callback timeout in milliseconds (5 minutes) */
 export const OAUTH_CALLBACK_TIMEOUT_MS = 5 * 60 * 1000;
 
-/** Number of characters to display from session IDs in logs */
-export const SESSION_ID_DISPLAY_LENGTH = 8;
-
-/** JSON-RPC error code: Invalid request */
-export const JSONRPC_ERROR_INVALID_REQUEST = -32600;
-
 /** JSON-RPC error code: Internal error */
 export const JSONRPC_ERROR_INTERNAL = -32603;
 
